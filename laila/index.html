@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Laila</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0a0a1a;
+      font-family: 'Segoe UI', sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      color: white;
+    }
+
+    #canvas-container {
+      position: relative;
+      width: 400px;
+      height: 500px;
+    }
+
+    canvas { display: block; }
+
+    /* Avatar placeholder — cerchio animato in attesa del modello 3D */
+    #avatar-placeholder {
+      width: 280px;
+      height: 280px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #6e4fc9, #1a1040);
+      box-shadow: 0 0 60px rgba(110, 79, 201, 0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 120px;
+      position: relative;
+      transition: box-shadow 0.3s ease;
+    }
+
+    #avatar-placeholder.speaking {
+      box-shadow: 0 0 100px rgba(110, 79, 201, 0.9), 0 0 30px rgba(150, 120, 255, 0.6);
+      animation: pulse-speak 0.3s ease infinite alternate;
+    }
+
+    @keyframes pulse-speak {
+      from { transform: scale(1); }
+      to   { transform: scale(1.03); }
+    }
+
+    /* Occhi che si muovono nell'idle */
+    .eye {
+      position: absolute;
+      width: 18px;
+      height: 22px;
+      background: white;
+      border-radius: 50%;
+      overflow: hidden;
+    }
+
+    .eye-left  { top: 95px; left: 80px; }
+    .eye-right { top: 95px; right: 80px; }
+
+    .pupil {
+      width: 10px;
+      height: 12px;
+      background: #1a0a30;
+      border-radius: 50%;
+      position: absolute;
+      top: 5px;
+      left: 4px;
+      transition: transform 0.2s ease;
+    }
+
+    /* Barra di stato */
+    #status-bar {
+      margin-top: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    #status-label {
+      font-size: 13px;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.4);
+      transition: color 0.4s;
+    }
+
+    #status-label.active { color: #a78bfa; }
+
+    #waveform {
+      display: flex;
+      gap: 4px;
+      height: 30px;
+      align-items: center;
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+
+    #waveform.visible { opacity: 1; }
+
+    .bar {
+      width: 4px;
+      background: #a78bfa;
+      border-radius: 2px;
+      animation: wave 0.8s ease-in-out infinite alternate;
+    }
+
+    .bar:nth-child(1) { animation-delay: 0.0s; }
+    .bar:nth-child(2) { animation-delay: 0.1s; }
+    .bar:nth-child(3) { animation-delay: 0.2s; }
+    .bar:nth-child(4) { animation-delay: 0.3s; }
+    .bar:nth-child(5) { animation-delay: 0.4s; }
+
+    @keyframes wave {
+      from { height: 4px; }
+      to   { height: 24px; }
+    }
+
+    #transcript {
+      max-width: 360px;
+      text-align: center;
+      font-size: 14px;
+      color: rgba(255,255,255,0.6);
+      min-height: 20px;
+      margin-top: 8px;
+    }
+
+    #reply-text {
+      max-width: 360px;
+      text-align: center;
+      font-size: 16px;
+      color: rgba(255,255,255,0.9);
+      min-height: 24px;
+      margin-top: 4px;
+      font-style: italic;
+    }
+
+    #hint {
+      position: fixed;
+      bottom: 20px;
+      font-size: 12px;
+      color: rgba(255,255,255,0.2);
+      letter-spacing: 2px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="canvas-container">
+    <div id="avatar-placeholder">
+      👩
+      <div class="eye eye-left"><div class="pupil" id="pupil-left"></div></div>
+      <div class="eye eye-right"><div class="pupil" id="pupil-right"></div></div>
+    </div>
+  </div>
+
+  <div id="status-bar">
+    <div id="status-label">In ascolto...</div>
+    <div id="waveform">
+      <div class="bar"></div>
+      <div class="bar"></div>
+      <div class="bar"></div>
+      <div class="bar"></div>
+      <div class="bar"></div>
+    </div>
+    <div id="transcript"></div>
+    <div id="reply-text"></div>
+  </div>
+
+  <div id="hint">Pronuncia "Laila" per attivare</div>
+
+<script>
+const WAKE_WORDS = ["laila", "layla", "leila"];
+const API_BASE = "";
+
+let state = "idle"; // idle | listening | processing | speaking
+let conversationHistory = [];
+let mediaRecorder = null;
+let audioChunks = [];
+let silenceTimer = null;
+let stream = null;
+let wakeWordRecognition = null;
+let questionRecognition = null;
+
+const statusLabel = document.getElementById("status-label");
+const waveform = document.getElementById("waveform");
+const transcript = document.getElementById("transcript");
+const replyText = document.getElementById("reply-text");
+const avatar = document.getElementById("avatar-placeholder");
+const pupilLeft = document.getElementById("pupil-left");
+const pupilRight = document.getElementById("pupil-right");
+
+// ── Animazione occhi idle ──────────────────────────────────────────────────
+function animateEyes() {
+  if (state !== "idle") { setTimeout(animateEyes, 800); return; }
+
+  const dx = (Math.random() - 0.5) * 6;
+  const dy = (Math.random() - 0.5) * 4;
+
+  pupilLeft.style.transform  = `translate(${dx}px, ${dy}px)`;
+  pupilRight.style.transform = `translate(${dx}px, ${dy}px)`;
+
+  // lampeggio occasionale
+  if (Math.random() < 0.15) {
+    pupilLeft.style.height = pupilRight.style.height = "2px";
+    setTimeout(() => {
+      pupilLeft.style.height = pupilRight.style.height = "12px";
+    }, 120);
+  }
+
+  setTimeout(animateEyes, 400 + Math.random() * 1200);
+}
+
+// ── UI helpers ─────────────────────────────────────────────────────────────
+function setStatus(label, showWave = false, activeColor = false) {
+  statusLabel.textContent = label;
+  statusLabel.classList.toggle("active", activeColor);
+  waveform.classList.toggle("visible", showWave);
+}
+
+function setState(newState) {
+  state = newState;
+  avatar.classList.toggle("speaking", newState === "speaking");
+}
+
+// ── Wake word detection (Web Speech API — continua) ────────────────────────
+function startWakeWordDetection() {
+  if (!("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
+    alert("Il tuo browser non supporta il riconoscimento vocale. Usa Chrome.");
+    return;
+  }
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  wakeWordRecognition = new SR();
+  wakeWordRecognition.lang = "it-IT";
+  wakeWordRecognition.continuous = true;
+  wakeWordRecognition.interimResults = true;
+
+  wakeWordRecognition.onresult = (event) => {
+    if (state !== "idle") return;
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const text = event.results[i][0].transcript.toLowerCase().trim();
+      if (WAKE_WORDS.some(w => text.includes(w))) {
+        wakeWordRecognition.stop();
+        onWakeWord();
+        break;
+      }
+    }
+  };
+
+  wakeWordRecognition.onend = () => {
+    if (state === "idle") setTimeout(() => wakeWordRecognition.start(), 300);
+  };
+
+  wakeWordRecognition.start();
+  setStatus("In ascolto...", false, false);
+}
+
+// ── Attivazione ───────────────────────────────────────────────────────────
+async function onWakeWord() {
+  setState("speaking");
+  setStatus("Laila attivata!", true, true);
+  transcript.textContent = "";
+
+  const greetings = [
+    "Eccomi! Come posso aiutarti?",
+    "Sono qui, dimmi pure!",
+    "Ciao! In cosa posso esserti utile?"
+  ];
+  const greeting = greetings[Math.floor(Math.random() * greetings.length)];
+
+  replyText.textContent = greeting;
+  await speakText(greeting);
+
+  setState("listening");
+  startListening();
+}
+
+// ── Ascolto domanda via Whisper ────────────────────────────────────────────
+async function startListening() {
+  setStatus("Ti ascolto...", true, true);
+  transcript.textContent = "";
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    setStatus("Microfono non disponibile", false, false);
+    return;
+  }
+
+  audioChunks = [];
+  mediaRecorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data.size > 0) audioChunks.push(e.data);
+  };
+
+  mediaRecorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    await processAudio();
+  };
+
+  mediaRecorder.start();
+
+  // Silenzio automatico dopo 5 secondi
+  silenceTimer = setTimeout(() => {
+    if (mediaRecorder && mediaRecorder.state === "recording") {
+      mediaRecorder.stop();
+    }
+  }, 5000);
+}
+
+async function processAudio() {
+  setState("processing");
+  setStatus("Elaboro...", false, true);
+
+  const blob = new Blob(audioChunks, { type: "audio/webm" });
+  const formData = new FormData();
+  formData.append("audio", blob, "audio.webm");
+
+  let userText = "";
+  try {
+    const res = await fetch(`${API_BASE}/api/transcribe`, { method: "POST", body: formData });
+    const data = await res.json();
+    userText = data.text.trim();
+  } catch {
+    setStatus("Errore trascrizione", false, false);
+    goIdle();
+    return;
+  }
+
+  if (!userText) {
+    replyText.textContent = "Non ho sentito nulla, riprova!";
+    await speakText("Non ho sentito nulla, riprova!");
+    goIdle();
+    return;
+  }
+
+  transcript.textContent = `"${userText}"`;
+  await askLaila(userText);
+}
+
+// ── LLM ───────────────────────────────────────────────────────────────────
+async function askLaila(userText) {
+  setStatus("Laila sta pensando...", false, true);
+
+  let reply = "";
+  try {
+    const res = await fetch(`${API_BASE}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: userText, history: conversationHistory })
+    });
+    const data = await res.json();
+    reply = data.reply;
+  } catch {
+    reply = "Scusa, c'è stato un problema. Riprova!";
+  }
+
+  conversationHistory.push({ role: "user", content: userText });
+  conversationHistory.push({ role: "assistant", content: reply });
+  if (conversationHistory.length > 10) conversationHistory = conversationHistory.slice(-10);
+
+  replyText.textContent = reply;
+  setState("speaking");
+  setStatus("Laila risponde...", true, true);
+  await speakText(reply);
+
+  goIdle();
+}
+
+// ── TTS ───────────────────────────────────────────────────────────────────
+async function speakText(text) {
+  return new Promise(async (resolve) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/speak`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+
+      const arrayBuffer = await res.arrayBuffer();
+      const audioCtx = new AudioContext();
+      const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+      const source = audioCtx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(audioCtx.destination);
+      source.onended = resolve;
+      source.start();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+// ── Ritorno idle ──────────────────────────────────────────────────────────
+function goIdle() {
+  setState("idle");
+  setStatus("In ascolto...", false, false);
+  replyText.textContent = "";
+  transcript.textContent = "";
+  setTimeout(() => startWakeWordDetection(), 500);
+}
+
+// ── Avvio ─────────────────────────────────────────────────────────────────
+animateEyes();
+startWakeWordDetection();
+</script>
+</body>
+</html>
